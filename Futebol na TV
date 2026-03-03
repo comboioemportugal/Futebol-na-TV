@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8" />
+  <title>Futebol na TV</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #111;
+      color: #f5f5f5;
+      margin: 0;
+      padding: 0 10px 40px;
+    }
+    h1, h2 {
+      text-align: center;
+      margin-top: 20px;
+    }
+    h1 { color: #00ff88; }
+    h2 { color: #ffd700; }
+    .section {
+      margin: 25px auto;
+      max-width: 1100px;
+      background: #1b1b1b;
+      border-radius: 8px;
+      padding: 15px 15px 20px;
+      box-shadow: 0 0 10px rgba(0,0,0,0.6);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid #333;
+      padding: 6px 4px;
+      text-align: left;
+    }
+    th {
+      background: #222;
+      color: #fff;
+    }
+    tr:nth-child(even) {
+      background: #181818;
+    }
+    .date-header {
+      margin-top: 15px;
+      font-weight: bold;
+      color: #00ffdd;
+    }
+    .small {
+      font-size: 12px;
+      color: #aaa;
+    }
+    .loading, .error {
+      text-align: center;
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    .loading { color: #ccc; }
+    .error { color: #ff6666; }
+  </style>
+</head>
+<body>
+  <h1>Futebol na TV – Portugal</h1>
+
+  <div class="section" id="today-section">
+    <h2>Jogos de hoje</h2>
+    <div id="today-loading" class="loading">A carregar jogos de hoje…</div>
+    <div id="today-content"></div>
+  </div>
+
+  <div class="section" id="next7-section">
+    <h2>Próximos 7 dias</h2>
+    <div id="next7-loading" class="loading">A carregar jogos dos próximos dias…</div>
+    <div id="next7-content"></div>
+  </div>
+
+  <div class="section" id="results-section">
+    <h2>Resultados recentes</h2>
+    <div id="results-loading" class="loading">A carregar resultados…</div>
+    <div id="results-content"></div>
+  </div>
+
+  <div class="section" id="standings-section">
+    <h2>Classificações</h2>
+    <div id="standings-loading" class="loading">A carregar classificações…</div>
+    <div id="standings-content"></div>
+  </div>
+
+  <script>
+    // ==========================
+    // CONFIGURAÇÃO
+    // ==========================
+
+    const API_KEY = 'f5c8d391f6a2e7c814435d73e6e51d82'; // <-- SUBSTITUI PELA TUA KEY
+    const API_HOST = 'api-football-v1.p.rapidapi.com';
+
+    // Liga IDs – CONFIRMA NO TEU DASHBOARD DA API-FOOTBALL
+    const LEAGUES = {
+      // PORTUGAL – confirma estes IDs no painel da API-Football
+      PT_PRIMEIRA: 94,      // Liga Portugal
+      PT_SEGUNDA: 95,       // Liga Portugal 2
+      PT_LIGA3:   96,       // Liga 3 (confirma)
+      PT_TACA:    98,       // Taça de Portugal (confirma)
+      PT_TACA_LIGA: 99,     // Taça da Liga (confirma)
+
+      // COMPETIÇÕES EUROPEIAS
+      UCL: 2,               // Champions League
+      UEL: 3,               // Europa League
+
+      // LIGAS ESTRANGEIRAS PRINCIPAIS
+      EPL: 39,              // Premier League
+      LALIGA: 140,          // La Liga
+      SERIE_A: 135,         // Serie A
+      BUNDESLIGA: 78,       // Bundesliga
+      LIGUE1: 61            // Ligue 1
+    };
+
+    const ALL_LEAGUE_IDS = Object.values(LEAGUES);
+
+    // ==========================
+    // FUNÇÕES AUXILIARES
+    // ==========================
+
+    function apiFetch(endpoint, params = {}) {
+      const url = new URL(`https://${API_HOST}/v3/${endpoint}`);
+      Object.entries(params).forEach(([k, v]) => url.searchParams.append(k, v));
+
+      return fetch(url.toString(), {
+        method: 'GET',
+        headers: {
+          'X-RapidAPI-Key': API_KEY,
+          'X-RapidAPI-Host': API_HOST
+        }
+      }).then(res => {
+        if (!res.ok) throw new Error('Erro na API: ' + res.status);
+        return res.json();
+      });
+    }
+
+    function formatDate(dateStr) {
+      const d = new Date(dateStr);
+      return d.toLocaleDateString('pt-PT', {
+        weekday: 'short',
+        day: '2-digit',
+        month: '2-digit'
+      });
+    }
+
+    function formatTime(dateStr) {
+      const d = new Date(dateStr);
+      return d.toLocaleTimeString('pt-PT', {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+
+    function groupByDate(fixtures) {
+      const map = {};
+      fixtures.forEach(f => {
+        const key = (new Date(f.fixture.date)).toISOString().slice(0,10);
+        if (!map[key]) map[key] = [];
+        map[key].push(f);
+      });
+      return map;
+    }
+
+    function getBroadcastChannel(fixture) {
+      // API-Football: fixture.broadcasts (v3) – pode ter country + name
+      const broadcasts = fixture.broadcast || fixture.broadcasts || [];
+      if (!Array.isArray(broadcasts) || broadcasts.length === 0) return '-';
+      // Filtrar por Portugal se existir
+      const pt = broadcasts.find(b => (b.country || '').toLowerCase() === 'portugal');
+      if (pt) return pt.name || '-';
+      // Caso contrário, mostrar o primeiro
+      return broadcasts[0].name || '-';
+    }
+
+    // ==========================
+    // JOGOS DE HOJE
+    // ==========================
+
+    function loadToday() {
+      const todayDiv = document.getElementById('today-content');
+      const loading = document.getElementById('today-loading');
+
+      const today = new Date().toISOString().slice(0,10);
+
+      apiFetch('fixtures', {
+        date: today,
+        league: ALL_LEAGUE_IDS.join(','),
+        timezone: 'Europe/Lisbon'
+      })
+      .then(data => {
+        loading.style.display = 'none';
+        const fixtures = data.response || [];
+
+        if (!fixtures.length) {
+          todayDiv.innerHTML = '<div class="small">Sem jogos para hoje nas competições selecionadas.</div>';
+          return;
+        }
+
+        let html = '<table><thead><tr>' +
+          '<th>Hora</th><th>Jogo</th><th>Competição</th><th>Canal</th>' +
+          '</tr></thead><tbody>';
+
+        fixtures.sort((a,b) => new Date(a.fixture.date) - new Date(b.fixture.date));
+
+        fixtures.forEach(f => {
+          const hora = formatTime(f.fixture.date);
+          const jogo = `${f.teams.home.name} vs ${f.teams.away.name}`;
+          const comp = `${f.league.name} (${f.league.country})`;
+          const canal = getBroadcastChannel(f);
+
+          html += `<tr>
+            <td>${hora}</td>
+            <td>${jogo}</td>
+            <td>${comp}</td>
+            <td>${canal}</td>
+          </tr>`;
+        });
+
+        html += '</tbody></table>';
+        todayDiv.innerHTML = html;
+      })
+      .catch(err => {
+        loading.textContent = 'Erro a carregar jogos de hoje.';
+        console.error(err);
+      });
+    }
+
+    // ==========================
+    // PRÓXIMOS 7 DIAS
+    // ==========================
+
+    function loadNext7() {
+      const nextDiv = document.getElementById('next7-content');
+      const loading = document.getElementById('next7-loading');
+
+      const today = new Date();
+      const end = new Date();
+      end.setDate(end.getDate() + 7);
+
+      const from = today.toISOString().slice(0,10);
+      const to = end.toISOString().slice(0,10);
+
+      apiFetch('fixtures', {
+        from,
+        to,
+        league: ALL_LEAGUE_IDS.join(','),
+        timezone: 'Europe/Lisbon'
+      })
+      .then(data => {
+        loading.style.display = 'none';
+        const fixtures = data.response || [];
+
+        if (!fixtures.length) {
+          nextDiv.innerHTML = '<div class="small">Sem jogos nos próximos 7 dias nas competições selecionadas.</div>';
+          return;
+        }
+
+        const grouped = groupByDate(fixtures);
+        const dates = Object.keys(grouped).sort();
+
+        let html = '';
+
+        dates.forEach(dateKey => {
+          const list = grouped[dateKey].sort((a,b) => new Date(a.fixture.date) - new Date(b.fixture.date));
+          html += `<div class="date-header">${formatDate(dateKey)}</div>`;
+          html += '<table><thead><tr>' +
+            '<th>Hora</th><th>Jogo</th><th>Competição</th><th>Canal</th>' +
+            '</tr></thead><tbody>';
+
+          list.forEach(f => {
+            const hora = formatTime(f.fixture.date);
+            const jogo = `${f.teams.home.name} vs ${f.teams.away.name}`;
+            const comp = `${f.league.name} (${f.league.country})`;
+            const canal = getBroadcastChannel(f);
+
+            html += `<tr>
+              <td>${hora}</td>
+              <td>${jogo}</td>
+              <td>${comp}</td>
+              <td>${canal}</td>
+            </tr>`;
+          });
+
+          html += '</tbody></table>';
+        });
+
+        nextDiv.innerHTML = html;
+      })
+      .catch(err => {
+        loading.textContent = 'Erro a carregar jogos dos próximos dias.';
+        console.error(err);
+      });
+    }
+
+    // ==========================
+    // RESULTADOS RECENTES
+    // ==========================
+
+    function loadResults() {
+      const resDiv = document.getElementById('results-content');
+      const loading = document.getElementById('results-loading');
+
+      // Últimos 3 dias
+      const end = new Date();
+      const start = new Date();
+      start.setDate(start.getDate() - 3);
+
+      const from = start.toISOString().slice(0,10);
+      const to = end.toISOString().slice(0,10);
+
+      apiFetch('fixtures', {
+        from,
+        to,
+        league: ALL_LEAGUE_IDS.join(','),
+        timezone: 'Europe/Lisbon',
+        status: 'FT'
+      })
+      .then(data => {
+        loading.style.display = 'none';
+        const fixtures = data.response || [];
+
+        if (!fixtures.length) {
+          resDiv.innerHTML = '<div class="small">Sem resultados recentes nas competições selecionadas.</div>';
+          return;
+        }
+
+        fixtures.sort((a,b) => new Date(b.fixture.date) - new Date(a.fixture.date));
+
+        let html = '<table><thead><tr>' +
+          '<th>Data</th><th>Jogo</th><th>Resultado</th><th>Competição</th>' +
+          '</tr></thead><tbody>';
+
+        fixtures.forEach(f => {
+          const data = formatDate(f.fixture.date);
+          const jogo = `${f.teams.home.name} vs ${f.teams.away.name}`;
+          const res = `${f.goals.home} - ${f.goals.away}`;
+          const comp = `${f.league.name} (${f.league.country})`;
+
+          html += `<tr>
+            <td>${data}</td>
+            <td>${jogo}</td>
+            <td>${res}</td>
+            <td>${comp}</td>
+          </tr>`;
+        });
+
+        html += '</tbody></table>';
+        resDiv.innerHTML = html;
+      })
+      .catch(err => {
+        loading.textContent = 'Erro a carregar resultados.';
+        console.error(err);
+      });
+    }
+
+    // ==========================
+    // CLASSIFICAÇÕES
+    // ==========================
+
+    function loadStandings() {
+      const standDiv = document.getElementById('standings-content');
+      const loading = document.getElementById('standings-loading');
+
+      const leagueIdsForStandings = [
+        LEAGUES.PT_PRIMEIRA,
+        LEAGUES.PT_SEGUNDA,
+        LEAGUES.PT_LIGA3,
+        LEAGUES.PT_TACA_LIGA, // se tiver standings
+        LEAGUES.UCL,
+        LEAGUES.UEL,
+        LEAGUES.EPL,
+        LEAGUES.LALIGA,
+        LEAGUES.SERIE_A,
+        LEAGUES.BUNDESLIGA,
+        LEAGUES.LIGUE1
+      ];
+
+      const currentYear = new Date().getFullYear();
+      const season = currentYear; // ajusta se a API usar outra lógica
+
+      const promises = leagueIdsForStandings.map(id =>
+        apiFetch('standings', { league: id, season: season })
+          .then(data => ({ id, data }))
+          .catch(err => ({ id, error: err }))
+      );
+
+      Promise.all(promises)
+        .then(results => {
+          loading.style.display = 'none';
+          let html = '';
+
+          results.forEach(result => {
+            if (result.error || !result.data || !result.data.response || !result.data.response.length) {
+              return;
+            }
+
+            const leagueInfo = result.data.response[0].league;
+            const name = leagueInfo.name;
+            const country = leagueInfo.country;
+            const standings = leagueInfo.standings && leagueInfo.standings[0];
+
+            if (!standings) return;
+
+            html += `<h3>${name} (${country})</h3>`;
+            html += '<table><thead><tr>' +
+              '<th>#</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GM</th><th>GS</th><th>Pts</th>' +
+              '</tr></thead><tbody>';
+
+            standings.forEach(team => {
+              html += `<tr>
+                <td>${team.rank}</td>
+                <td>${team.team.name}</td>
+                <td>${team.all.played}</td>
+                <td>${team.all.win}</td>
+                <td>${team.all.draw}</td>
+                <td>${team.all.lose}</td>
+                <td>${team.all.goals.for}</td>
+                <td>${team.all.goals.against}</td>
+                <td>${team.points}</td>
+              </tr>`;
+            });
+
+            html += '</tbody></table>';
+          });
+
+          if (!html) {
+            standDiv.innerHTML = '<div class="small">Não foi possível obter classificações.</div>';
+          } else {
+            standDiv.innerHTML = html;
+          }
+        })
+        .catch(err => {
+          loading.textContent = 'Erro a carregar classificações.';
+          console.error(err);
+        });
+    }
+
+    // ==========================
+    // INICIALIZAÇÃO
+    // ==========================
+
+    loadToday();
+    loadNext7();
+    loadResults();
+    loadStandings();
+  </script>
+</body>
+</html>
